@@ -32,7 +32,7 @@ const PageLoader = () => <LoadingScreen />;
 
 // The true bundle version. Живее извън компонента, защото и регистърът
 // на устройствата я докладва, за да се вижда кой терминал е със старо APK.
-const INTERNAL_APP_VERSION = "2026.11.27.16.19";
+const INTERNAL_APP_VERSION = "2026.12.04.18.06";
 
 function ClientProfileWrapper() {
   return <ClientProfile />;
