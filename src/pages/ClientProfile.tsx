@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
-import { CheckCircle, XCircle, Ban, Clock, Settings, Camera, CreditCard, AlertTriangle } from 'lucide-react';
+import { CheckCircle, XCircle, Ban, Clock, Settings, Camera, CreditCard, AlertTriangle, WifiOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../firebase';
 import { doc, onSnapshot, setDoc, updateDoc, increment, arrayUnion, addDoc, collection, deleteField, serverTimestamp } from 'firebase/firestore';
+import type { DocumentSnapshot } from 'firebase/firestore';
 import LoadingScreen from '../components/LoadingScreen';
 import { ROUTE_METADATA, ROUTES, cardPrice } from '../data/routeMetadata';
 import { uploadClientPhoto, describeUploadError } from '../utils/photoStorage';
@@ -13,6 +14,10 @@ import { createPortal } from 'react-dom';
 import LostCardTransfer from '../components/LostCardTransfer';
 import PaymentMethodSelector from '../components/PaymentMethodSelector';
 import ModeratorInactivityWarningModal, { MODERATOR_GUARD_SECONDS } from '../components/ModeratorInactivityWarningModal';
+
+// Колко се чака сървърът, преди профилът да се покаже от копието в устройството.
+// Същото като OFFLINE_WAIT_MS на терминала (TransitView).
+const STALE_WAIT_MS = 1500;
 import { MIXED_METHOD, negativeAmountError } from '../data/paymentMethods';
 import { CARDS_MAPPING } from '../data/cardsMapping';
 import { lookupCardNumber, markCardAssigned } from '../utils/cardRegistry';
@@ -447,6 +452,14 @@ const ClientProfile: React.FC = () => {
     const [chipSaving, setChipSaving] = useState(false);
     const chipAlertLoggedRef = useRef('');
 
+    // Профилът се рисува първо от копието в паметта на устройството, а то може да е
+    // отпреди седмици (стари плащания). Цветът и звукът чакат отговора на сървъра;
+    // само ако той не дойде до STALE_WAIT_MS, се показва копието — с надпис.
+    const [staleData, setStaleData] = useState(false);
+    const serverConfirmedRef = useRef(false);
+    const shownStaleRef = useRef(false);
+    const idOpenedAtRef = useRef(Date.now());
+
     const audioContextRef = useRef<AudioContext | null>(null);
     const audioInitializedRef = useRef(false);
     const soundPendingRef = useRef<'success' | 'error' | null>(null);
@@ -552,8 +565,10 @@ const ClientProfile: React.FC = () => {
     if (id !== prevId) {
         setPrevId(id);
         setClient(null);
-        // Important: We don't set loading to true here to avoid the full-page LoadingScreen flicker.
-        // We let the inline logic handle the data arrival.
+        // Новата карта чака сървъра (виж staleData), затова тук се показва
+        // зареждане — иначе за това време би излязъл екранът „няма такава карта“.
+        setLoading(true);
+        setStaleData(false);
         setError(null);
         setIsRegistering(false);
         // Пазачът за модератора е за всяка карта отделно. Досега състоянието му
@@ -569,6 +584,9 @@ const ClientProfile: React.FC = () => {
 
     useEffect(() => {
         hasPlayedSound.current = false;
+        serverConfirmedRef.current = false;
+        shownStaleRef.current = false;
+        idOpenedAtRef.current = Date.now();
         initAudio();
     }, [id, initAudio]);
 
@@ -849,7 +867,13 @@ const ClientProfile: React.FC = () => {
 
     useEffect(() => {
         if (!id) return;
-        const unsubscribe = onSnapshot(doc(db, 'clients', id), (docSnap) => {
+        // Последното копие от паметта, което още чака да бъде потвърдено от сървъра.
+        let heldSnap: DocumentSnapshot | null = null;
+        let waitOver = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const applySnap = (docSnap: DocumentSnapshot) => {
+            const confirmed = serverConfirmedRef.current;
+            setStaleData(!confirmed);
+            if (!confirmed) shownStaleRef.current = true;
             if (docSnap.exists()) {
                 const data = docSnap.data() as Record<string, unknown>;
                 const clientData: Client = { ...data, id: docSnap.id } as Client;
@@ -863,7 +887,10 @@ const ClientProfile: React.FC = () => {
                 // администраторът — сигнал (същите clone_alerts като от терминалите).
                 const scannedUid = urlUid.toUpperCase();
                 const registeredUid = (clientData.nfcUid || '').toUpperCase();
-                if (isSignedIn && scannedUid && !registeredUid) {
+                if (!confirmed) {
+                    // По старо копие нито се записва чип, нито се вдига сигнал.
+                    setChipMismatch(null);
+                } else if (isSignedIn && scannedUid && !registeredUid) {
                     updateDoc(doc(db, 'clients', id), { nfcUid: scannedUid }).catch(console.error);
                     clientData.nfcUid = scannedUid;
                     setChipMismatch(null);
@@ -876,7 +903,7 @@ const ClientProfile: React.FC = () => {
 
                 setClient(clientData);
                 if (isJustActivated(clientData.createdAt)) setHasMadeChange(true);
-                if (!hasPlayedSound.current) {
+                if (confirmed && !hasPlayedSound.current) {
                     initAudio();
                     const now = new Date();
                     const currentMonthStr = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}`;
@@ -884,7 +911,9 @@ const ClientProfile: React.FC = () => {
                     const isActive = !clientData.isCanceled && hasPaidCurrentMonth;
                     const lastMs = clientData.lastScanAt ? new Date(clientData.lastScanAt).getTime() : 0;
                     const secsSince = lastMs ? Math.round((Date.now() - lastMs) / 1000) : Infinity;
-                    const isPassback = secsSince >= 0 && secsSince < 180; // 3 min passback
+                    // Ако преди това е показано копието, собственият ни запис вече може да
+                    // е сменил lastScanAt — тогава „вече сканирана“ не може да се съди.
+                    const isPassback = !shownStaleRef.current && secsSince >= 0 && secsSince < 180; // 3 min passback
 
                     if (isPassback) {
                         playErrorSound();
@@ -908,19 +937,38 @@ const ClientProfile: React.FC = () => {
                 }
             } else {
                 setClient(null);
-                if (!hasPlayedSound.current) {
+                if (confirmed && !hasPlayedSound.current) {
                     initAudio(); 
                     playErrorSound();
                     hasPlayedSound.current = true;
                 }
             }
             setLoading(false);
+        };
+
+        const waitLeft = Math.max(0, STALE_WAIT_MS - (Date.now() - idOpenedAtRef.current));
+        const waitTimer = setTimeout(() => {
+            waitOver = true;
+            if (heldSnap && !serverConfirmedRef.current) applySnap(heldSnap);
+            heldSnap = null;
+        }, waitLeft);
+
+        // includeMetadataChanges: без него, когато сървърът потвърди същите данни,
+        // второ събитие няма и не се разбира, че копието вече е проверено.
+        const unsubscribe = onSnapshot(doc(db, 'clients', id), { includeMetadataChanges: true }, (docSnap) => {
+            if (!docSnap.metadata.fromCache) serverConfirmedRef.current = true;
+            if (serverConfirmedRef.current || waitOver) {
+                heldSnap = null;
+                applySnap(docSnap);
+            } else {
+                heldSnap = docSnap;
+            }
         }, (err) => {
             console.error("Firestore error:", err);
             setError(err.message);
             setLoading(false);
         });
-        return () => unsubscribe();
+        return () => { clearTimeout(waitTimer); unsubscribe(); };
         // Зависимостта е `isSignedIn` (булево), а НЕ целият `currentUser`: нов обект на
         // потребителя презакачаше този слушател отначало, и ако това ставаше по-често от
         // една обиколка до сървъра, първият отговор за некеширана карта никога не
@@ -1166,6 +1214,24 @@ const ClientProfile: React.FC = () => {
                     <h1 style={{ fontSize: '1.75rem', fontWeight: 900, color: 'var(--error-color)', marginBottom: '0.5rem' }}>Картата не е намерена</h1>
                     <p style={{ color: 'var(--text-secondary)', marginBottom: '2rem' }}>{error}</p>
                     <Link to="/" onClick={(e) => { if (!handleModeratorGuardedAction(() => navigate('/'))) e.preventDefault(); }} style={{ padding: '0.8rem 2rem', background: 'var(--primary-color)', color: '#fff', borderRadius: '50px', textDecoration: 'none', fontWeight: 600 }}>Към Начало</Link>
+                </div>
+            </div>
+        );
+    }
+
+    // Няма връзка и картата не е в паметта на устройството: не се знае има ли такава
+    // карта, затова не се показва нито „невалидна“, нито „активирай“.
+    if (!client && staleData && !isRegistering) {
+        return (
+            <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000', color: '#fff', padding: '1rem', fontFamily: 'Inter, sans-serif' }}>
+                <div style={{ textAlign: 'center', maxWidth: '440px', width: '100%' }}>
+                    <div style={{ width: '100px', height: '100px', borderRadius: '50%', background: 'rgba(255,171,0,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 2rem', border: '1px solid rgba(255,171,0,0.3)' }}>
+                        <WifiOff size={48} color="#ffab00" />
+                    </div>
+                    <h2 style={{ fontSize: '1.8rem', fontWeight: 900, marginBottom: '1rem', color: '#ffab00' }}>НЯМА ВРЪЗКА</h2>
+                    <p style={{ color: 'rgba(255,255,255,0.6)', lineHeight: '1.6' }}>
+                        Картата не може да се провери без интернет. Екранът ще се обнови сам, щом има обхват.
+                    </p>
                 </div>
             </div>
         );
@@ -1701,6 +1767,27 @@ const ClientProfile: React.FC = () => {
                 transition: 'background 0.3s ease'
             }}>
                 {/* Holographic Animation Overlay */}
+
+                {staleData && (
+                    <div style={{
+                        width: '100%',
+                        background: '#ffab00',
+                        color: '#1a1500',
+                        padding: '0.9rem 1rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '10px',
+                        textAlign: 'left',
+                        lineHeight: 1.25
+                    }}>
+                        <WifiOff size={28} strokeWidth={3} style={{ flexShrink: 0 }} />
+                        <div>
+                            <div style={{ fontSize: '1.05rem', fontWeight: 900, letterSpacing: '0.5px' }}>БЕЗ ВРЪЗКА — ДАННИТЕ МОЖЕ ДА СА СТАРИ</div>
+                            <div style={{ fontSize: '0.85rem', fontWeight: 700 }}>Абонаментът не е проверен. Ще се обнови сам, щом има обхват.</div>
+                        </div>
+                    </div>
+                )}
 
                 {scanFeedback && (scanFeedback.type === 'passback' || scanFeedback.type === 'recent') ? (
                     <div style={{
