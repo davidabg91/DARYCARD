@@ -14,7 +14,9 @@ import { MAX_LEG_MIN, MAX_TRIP_MIN, loadTracks, median, placeFinder, visits, typ
  * видяно пътуване се кара по пътя през спирките си.
  *
  * Записва се в `shapes/{линия}_{A|B}` (чете го само функцията gtfs) и обобщение
- * в `settings/shapes` за таблото.
+ * в `settings/shapes` за таблото. Поправеното на ръка (`source: manual`) и
+ * изтритото (`removed`) в РАЗПИСАНИЯ не се пипат, докато там не се поиска
+ * връщане към GPS (`rebuild`).
  */
 
 type Data = Record<string, unknown>;
@@ -33,8 +35,8 @@ const MAX_OFF_M = 150;
 
 export interface ShapeInfo {
     routeId: string; line: string; dirId: "A" | "B";
-    /** track — по истинско пътуване; route — по пътя между спирките. */
-    source: "track" | "route";
+    /** track — по истинско пътуване; route — по пътя между спирките; manual — поправено на ръка. */
+    source: "track" | "route" | "manual";
     km: number;
     /** Пътуванията, от които е избрано. */
     runs: number;
@@ -200,6 +202,8 @@ export const computeShapes = async (
     onShape: (info: ShapeInfo, points: Pt[], key: string) => Promise<unknown>,
     /** Вече построените: "линия_посока" → спирките, за които са. Същите не се строят пак. */
     built: Map<string, string> = new Map(),
+    /** Поправените на ръка и изтритите — не се строят, каквито и да са спирките. */
+    kept: Set<string> = new Set(),
     stopAt = Infinity,
 ): Promise<ShapesSummary> => {
     const idx = indexStops(stops);
@@ -224,6 +228,7 @@ export const computeShapes = async (
                 const s = stops.get(physicalStop(id, idx));
                 return s && typeof s.lat === "number" && typeof s.lng === "number" ? { lat: s.lat, lng: s.lng } : null;
             });
+            if (kept.has(`${routeId}_${dirId}`)) continue;
             const key = stopsKey(stopIds, physical);
             if (built.get(`${routeId}_${dirId}`) === key) continue;
             if (Date.now() > stopAt) { left++; continue; }
@@ -264,7 +269,11 @@ export const computeShapes = async (
     return { runAt: new Date().toISOString(), lines, skipped, left };
 };
 
-/** Строи липсващите и остарелите трасета; `all` — всичките наново. */
+/** Решено от човек: поправено на ръка или изтрито, без да е поискано връщане. */
+const byHand = (d: admin.firestore.DocumentSnapshot) =>
+    d.exists && d.get("rebuild") !== true && (d.get("source") === "manual" || d.get("removed") === true);
+
+/** Строи липсващите и остарелите трасета; `all` — всичките наново, без ръчните. */
 export const buildShapes = async (all = false, budgetMs = 420_000): Promise<ShapesSummary> => {
     const started = Date.now();
     const db = admin.firestore();
@@ -275,15 +284,19 @@ export const buildShapes = async (all = false, budgetMs = 420_000): Promise<Shap
         new Map(stopSnap.docs.map(d => [d.id, d.data() as Data])),
         ttSnap.docs.map(d => ({ id: d.id, data: d.data() as Data })),
         await loadTracks(db),
-        (info, pts, key) => db.doc(`shapes/${info.routeId}_${info.dirId}`).set({
-            ...info, key, points: packLine(pts), updatedAt: new Date().toISOString(),
+        (info, pts, key) => db.runTransaction(async tx => {
+            // Строенето трае минути — през това време трасето може да е поправено.
+            const ref = db.doc(`shapes/${info.routeId}_${info.dirId}`);
+            if (byHand(await tx.get(ref))) return;
+            tx.set(ref, { ...info, key, points: packLine(pts), updatedAt: new Date().toISOString() });
         }),
-        new Map(all ? [] : shapeSnap.docs.map(d => [d.id, String(d.get("key") || "")])),
+        new Map(all ? [] : shapeSnap.docs.filter(d => d.get("rebuild") !== true).map(d => [d.id, String(d.get("key") || "")])),
+        new Set(shapeSnap.docs.filter(byHand).map(d => d.id)),
         started + budgetMs,
     );
     // Обобщението е за всички, не само за построените сега.
-    const now = await db.collection("shapes").select("routeId", "line", "dirId", "source", "km", "runs", "far").get();
-    const summary: ShapesSummary = { ...fresh, lines: now.docs.map(d => d.data() as ShapeInfo) };
+    const now = await db.collection("shapes").select("routeId", "line", "dirId", "source", "km", "runs", "far", "removed").get();
+    const summary: ShapesSummary = { ...fresh, lines: now.docs.filter(d => d.get("removed") !== true).map(d => d.data() as ShapeInfo) };
     await db.doc("settings/shapes").set(summary);
     return summary;
 };

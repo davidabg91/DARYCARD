@@ -115,7 +115,7 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
         db.collection("shapes").get(),
     ]);
     // Трасетата — от lineShapes.ts.
-    const shapes = new Map(shapesSnap.docs.map(d => [d.id, unpackLine(d.get("points"))]));
+    const shapes = new Map(shapesSnap.docs.map(d => [d.id, d.get("removed") === true ? [] : unpackLine(d.get("points"))]));
     const shapeRows: unknown[][] = [];
     const usedShapes = new Set<string>();
 

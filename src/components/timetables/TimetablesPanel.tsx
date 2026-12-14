@@ -393,7 +393,7 @@ const TimetablesPanel: React.FC = () => {
                 <TimeSuggestions stops={stops} services={services} timetables={timetables} who={currentUser?.username || ''} />
             )}
 
-            {lines.length > 0 && <LineShapes />}
+            {lines.length > 0 && <LineShapes stops={stops} timetables={timetables} who={currentUser?.username || ''} />}
 
             {/* ── Progress ─────────────────────────────────────────────── */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>

@@ -321,6 +321,12 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isAdmin();
     }
+    // Трасетата на линиите (shapes.txt). Строи ги функцията buildShapesNow;
+    // админът ги поправя или изтрива от РАЗПИСАНИЯ.
+    match /shapes/{shapeId} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
     // Цените от ROUTE_METADATA, преписани от таба РАЗПИСАНИЯ за функцията gtfs.
     match /fares/{fareId} {
       allow read: if true;
