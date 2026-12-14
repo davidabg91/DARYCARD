@@ -18,7 +18,7 @@ import TimetableEditor from './TimetableEditor';
 import ComplianceCard from './ComplianceCard';
 import StopSuggestions from './StopSuggestions';
 import TimeSuggestions from './TimeSuggestions';
-import { addStopInPlace, makeMainStop, removeStopInPlace } from './placeStops';
+import { addStopInPlace, linesEndingAt, makeMainStop, removePlace, removeStopInPlace } from './placeStops';
 import { RIDER_CATEGORIES, buildFareTable, sameFare } from '../../utils/fares';
 
 /**
@@ -228,23 +228,34 @@ const TimetablesPanel: React.FC = () => {
         return ref.id;
     };
 
+    // Въпросът за изтриване стои на самия ред: съобщение горе на страницата не
+    // се вижда оттук, а прозорецът на браузъра може да е спрян.
+    const [deleting, setDeleting] = useState<string | null>(null);
+    const [deleteBusy, setDeleteBusy] = useState(false);
+    const [deleteError, setDeleteError] = useState('');
+
+    const askDelete = (s: Stop) => {
+        setDeleteError('');
+        setDeleting(deleting === s.id ? null : s.id);
+    };
+
+    /** Линиите, на които спирката (или спирка в селото) е крайна — тогава не се трие. */
+    const endsHere = (s: Stop) => [...new Set([s, ...stopsInPlace(stops, s.id)]
+        .flatMap(x => linesEndingAt(lines, x.id)).map(t => t.name))];
+
     const removeStop = async (s: Stop) => {
-        const used = usage.get(s.id);
-        if (used?.length) {
-            setMessage({ text: `Спирка „${s.name}“ е в разписанието на ${used.join(', ')}. Махнете я първо оттам.`, ok: false });
-            return;
-        }
-        const inside = stopsInPlace(stops, s.id);
-        if (inside.length) {
-            setMessage({ text: `В „${s.name}“ има ${inside.length} спирки. Изтрийте първо тях.`, ok: false });
-            return;
-        }
-        if (!window.confirm(`Да се изтрие ли спирка „${s.name}“?`)) return;
+        setDeleteBusy(true);
+        setDeleteError('');
         try {
-            if (s.parentId) await removeStopInPlace(stops, s);
-            else await deleteDoc(doc(db, 'stops', s.id));
+            // Спирка в село, която никое разписание не сочи — основната се предава нататък.
+            if (s.parentId && !usage.get(s.id)?.length) await removeStopInPlace(stops, s);
+            else await removePlace(stops, lines, s, currentUser?.username || '');
+            setDeleting(null);
+            setMessage({ text: `Спирка „${s.name}“ е изтрита.`, ok: true });
         } catch (e) {
-            setMessage({ text: errText(e, 'Спирката не беше изтрита.'), ok: false });
+            setDeleteError(errText(e, 'Спирката не беше изтрита.'));
+        } finally {
+            setDeleteBusy(false);
         }
     };
 
@@ -323,9 +334,12 @@ const TimetablesPanel: React.FC = () => {
 
             {message && (
                 <div style={{
-                    ...card, marginBottom: '1.5rem', display: 'flex', gap: '0.7rem', alignItems: 'flex-start', padding: '1rem 1.25rem',
-                    borderColor: message.ok ? 'rgba(0,230,118,0.35)' : 'rgba(255,82,82,0.35)',
-                    background: message.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,82,82,0.07)',
+                    // Закрепено долу: страницата е дълга и горе не се вижда от спирките.
+                    ...card, position: 'fixed', left: '50%', bottom: '1.2rem', transform: 'translateX(-50%)', zIndex: 900,
+                    width: 'min(640px, calc(100vw - 2rem))', marginBottom: 0, boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+                    display: 'flex', gap: '0.7rem', alignItems: 'flex-start', padding: '1rem 1.25rem',
+                    border: `1px solid ${message.ok ? 'rgba(0,230,118,0.45)' : 'rgba(255,82,82,0.45)'}`,
+                    background: message.ok ? '#14302a' : '#3a1f24',
                 }}>
                     {message.ok ? <Check size={18} color="#00e676" /> : <AlertTriangle size={18} color="#ff5252" />}
                     <span style={{ fontSize: '0.92rem', flex: 1 }}>{message.text}</span>
@@ -580,10 +594,42 @@ const TimetablesPanel: React.FC = () => {
                                         </button>
                                     )}
                                     <button onClick={() => setEditingStop(s)} style={plainBtn}>{inside.length ? 'Име' : ok ? 'Промени' : 'Посочи на картата'}</button>
-                                    <button onClick={() => removeStop(s)} title="Изтрий" style={{
+                                    <button onClick={() => askDelete(s)} title="Изтрий" aria-label={`Изтрий ${s.name}`} aria-expanded={deleting === s.id} style={{
                                         padding: '0.45rem 0.7rem', borderRadius: '9px', cursor: 'pointer',
                                         background: 'rgba(255,82,82,0.1)', border: '1px solid rgba(255,82,82,0.3)', color: '#ff5252',
                                     }}><Trash2 size={15} /></button>
+                                    {deleting === s.id && (() => {
+                                        const ends = endsHere(s);
+                                        return (
+                                            <div style={{
+                                                flexBasis: '100%', display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap',
+                                                padding: '0.6rem 0.8rem', borderRadius: '9px', fontSize: '0.84rem', lineHeight: 1.5,
+                                                background: 'rgba(255,82,82,0.08)', border: '1px solid rgba(255,82,82,0.3)',
+                                            }}>
+                                                <div style={{ flex: 1, minWidth: '220px' }}>
+                                                    {ends.length > 0 ? (
+                                                        <>„{s.name}“ не може да се изтрие: там започва или свършва {ends.length === 1 ? 'линия' : 'линиите'} <strong>{ends.join(', ')}</strong>.
+                                                            Сменете първо крайната спирка в {ends.length === 1 ? 'това разписание' : 'тези разписания'}.</>
+                                                    ) : (
+                                                        <><strong>Да се изтрие ли „{s.name}“?</strong> Не може да се върне.
+                                                            {inside.length > 0 && <> Изтриват се и {inside.length === 1 ? 'спирката' : `всичките ${inside.length} спирки`} в селото.</>}
+                                                            {child && s.primary && (() => {
+                                                                const heir = stopsInPlace(stops, s.parentId!).find(x => x.id !== s.id);
+                                                                return heir ? <> Тя е основната — линиите ще спират на „{heir.name}“. Ако трябва друга, първо я направете основна.</> : null;
+                                                            })()}
+                                                            {on.length > 0 && <> Маха се заедно с часовете си от: {on.join(', ')}.</>}</>
+                                                    )}
+                                                    {deleteError && <div style={{ color: '#ff5252', fontWeight: 700 }}>{deleteError}</div>}
+                                                </div>
+                                                {!ends.length && (
+                                                    <button onClick={() => removeStop(s)} disabled={deleteBusy} style={{
+                                                        ...plainBtn, background: 'rgba(255,82,82,0.18)', border: '1px solid rgba(255,82,82,0.5)', color: '#ff5252',
+                                                    }}><Trash2 size={14} /> {deleteBusy ? 'Изтривам…' : 'Да, изтрий'}</button>
+                                                )}
+                                                <button onClick={() => setDeleting(null)} disabled={deleteBusy} style={plainBtn}>{ends.length ? 'Затвори' : 'Отказ'}</button>
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
                             );
                         })}

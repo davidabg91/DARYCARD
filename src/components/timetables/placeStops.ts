@@ -1,6 +1,6 @@
-import { doc, writeBatch } from 'firebase/firestore';
+import { doc, runTransaction, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase';
-import { hasPoint, stopsInPlace, type Stop } from '../../utils/timetable';
+import { hasPoint, readTimetable, stopsInPlace, timetableRef, type Stop, type Timetable } from '../../utils/timetable';
 
 /**
  * Няколко спирки в едно село (виж functions/src/stopModel.ts).
@@ -94,4 +94,39 @@ export const removeStopInPlace = async (stops: Stop[], stop: Stop) => {
         }
     }
     await batch.commit();
+};
+
+/** Линиите, които започват или свършват на спирката — без нея остават без край. */
+export const linesEndingAt = (lines: Timetable[], stopId: string) => lines
+    .filter(tt => !tt.servedBy.length && tt.directions.some(d =>
+        d.stopIds[0] === stopId || d.stopIds[d.stopIds.length - 1] === stopId));
+
+/** Посоките без спирката: маха се и нейният час от всеки курс. */
+export const withoutStop = (tt: Timetable, stopId: string): Timetable['directions'] => tt.directions.map(d => ({
+    ...d,
+    stopIds: d.stopIds.filter(id => id !== stopId),
+    trips: d.trips.map(t => ({ ...t, times: t.times.filter((_, i) => d.stopIds[i] !== stopId) })),
+}));
+
+/**
+ * Изтрива село или самостоятелна спирка заедно със спирките в нея и я маха от
+ * разписанията, през които минава. Наведнъж — иначе в разписание би останала
+ * изтрита спирка. Отказва, ако е крайна на линия.
+ */
+export const removePlace = async (stops: Stop[], lines: Timetable[], place: Stop, who: string) => {
+    const gone = [place, ...stopsInPlace(stops, place.id)];
+    const ids = new Set(gone.map(s => s.id));
+    const touched = lines.filter(tt => tt.directions.some(d => d.stopIds.some(id => ids.has(id))));
+    await runTransaction(db, async tx => {
+        const snaps = await Promise.all(touched.map(tt => tx.get(timetableRef(tt.routeId))));
+        const fresh = snaps.filter(s => s.exists()).map(s => readTimetable(s.id, s.data()!));
+        const ends = gone.flatMap(s => linesEndingAt(fresh, s.id));
+        if (ends.length) throw new Error(`Крайна спирка е на: ${ends.map(t => t.name).join(', ')}.`);
+        const now = new Date().toISOString();
+        fresh.forEach(tt => tx.update(timetableRef(tt.routeId), {
+            directions: gone.reduce((dirs, s) => withoutStop({ ...tt, directions: dirs }, s.id), tt.directions),
+            updatedAt: now, updatedBy: who,
+        }));
+        gone.forEach(s => tx.delete(doc(db, 'stops', s.id)));
+    });
 };
