@@ -17,6 +17,7 @@ import StopMap, { type Point } from './StopMap';
 import TimetableEditor from './TimetableEditor';
 import ComplianceCard from './ComplianceCard';
 import StopSuggestions from './StopSuggestions';
+import TimeSuggestions from './TimeSuggestions';
 import { addStopInPlace, makeMainStop, removeStopInPlace } from './placeStops';
 import { RIDER_CATEGORIES, buildFareTable, sameFare } from '../../utils/fares';
 
@@ -371,6 +372,10 @@ const TimetablesPanel: React.FC = () => {
                         </>
                     )}
                 </section>
+            )}
+
+            {totalNoEnd > 0 && (
+                <TimeSuggestions stops={stops} services={services} timetables={timetables} who={currentUser?.username || ''} />
             )}
 
             {/* ── Progress ─────────────────────────────────────────────── */}

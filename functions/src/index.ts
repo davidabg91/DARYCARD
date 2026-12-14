@@ -4,6 +4,7 @@ import { buildGtfs, zipGtfs } from "./gtfs";
 import { buildRealtime, encodeRealtime } from "./gtfsRt";
 import { handleDisruption, type DisruptionRequest } from "./disruptions";
 import { locateStops } from "./stopLocator";
+import { suggestTimes } from "./stopTimes";
 import { buildCardList, cardPhotos, trustedDevice } from "./cardList";
 import { findDevice, pickOrigin, placeOf } from "./scanOrigin";
 import { indexChanged, mirrorClient, rebuildClientIndex } from "./clientIndex";
@@ -926,6 +927,22 @@ export const locateStopsNow = functions
             throw new functions.https.HttpsError("permission-denied", "Само администратор.");
         }
         return await locateStops();
+    });
+
+/**
+ * Часовете на пристигане от пътя на автобусите — само предложения, нищо не се
+ * записва. Виж stopTimes.ts; одобряват се в Разписания.
+ */
+export const suggestTimesNow = functions
+    .runWith({ timeoutSeconds: 300, memory: "1GB" })
+    .https.onCall(async (_data, context) => {
+        const uid = context.auth?.uid;
+        if (!uid) throw new functions.https.HttpsError("unauthenticated", "Трябва да сте влезли в системата.");
+        const caller = await admin.firestore().doc(`users/${uid}`).get();
+        if (caller.data()?.role !== "admin") {
+            throw new functions.https.HttpsError("permission-denied", "Само администратор.");
+        }
+        return await suggestTimes();
     });
 
 /**

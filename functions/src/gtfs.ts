@@ -66,7 +66,7 @@ const orthodoxEaster = (year: number) => {
     return day(year, month, dd + 13);
 };
 
-const holidaysFor = (year: number): Set<string> => {
+export const holidaysFor = (year: number): Set<string> => {
     const taken = new Set<string>();
     const easter = orthodoxEaster(year);
     [-2, -1, 0, 1].forEach(n => taken.add(ymd(plus(easter, n))));
