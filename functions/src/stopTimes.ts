@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import { holidaysFor } from "./gtfs";
-import { indexStops, physicalStop, placeOfStop } from "./stopModel";
+import { indexStops, physicalStop, placeOfStop, type StopIndex } from "./stopModel";
+import { alongSegment, type Pt } from "./shapeGeometry";
 import { metres } from "./stopLocator";
 
 /**
@@ -21,7 +22,6 @@ import { metres } from "./stopLocator";
  */
 
 type Data = Record<string, unknown>;
-type Pt = { lat: number; lng: number };
 
 export interface TrackDay {
     device: string;
@@ -66,12 +66,12 @@ const EARLY_MIN = 4;
 const LATE_MIN = 8;
 /** Следващият курс от същата спирка: тръгване толкова преди него вече е негово. */
 const NEXT_TRIP_MIN = 2;
-const MAX_LEG_MIN = 60;
-const MAX_TRIP_MIN = 110;
+export const MAX_LEG_MIN = 60;
+export const MAX_TRIP_MIN = 110;
 const SURE = { days: 3, spread: 4 };
 const LOOKBACK_DAYS = 60;
 
-const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+export const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const toMin = (v: unknown): number | null => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || "").trim());
@@ -82,18 +82,8 @@ const hhmm = (t: number) => {
     return `${String(Math.floor(r / 60)).padStart(2, "0")}:${String(r % 60).padStart(2, "0")}`;
 };
 
-/** Най-близкото място на отсечката a–b до p: разстояние в метри и дял от пътя. */
-const alongSegment = (p: Pt, a: Pt, b: Pt): [number, number] => {
-    const kx = Math.cos(p.lat * Math.PI / 180) * 111195, ky = 111195;
-    const ax = (a.lng - p.lng) * kx, ay = (a.lat - p.lat) * ky;
-    const dx = (b.lng - a.lng) * kx, dy = (b.lat - a.lat) * ky;
-    const len = dx * dx + dy * dy;
-    const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
-    return [Math.hypot(ax + t * dx, ay + t * dy), t];
-};
-
 /** Кога автобусът е бил на мястото: [пристигнал, тръгнал] в минути. */
-const visits = (points: TrackDay["points"], places: Pt[]): Array<[number, number]> => {
+export const visits = (points: TrackDay["points"], places: Pt[]): Array<[number, number]> => {
     const out: Array<[number, number]> = [];
     points.forEach(([lat, lng, m], i) => {
         const here = { lat, lng };
@@ -115,6 +105,20 @@ const visits = (points: TrackDay["points"], places: Pt[]): Array<[number, number
     return out;
 };
 
+/** Точките, на които автобусът спира в дадено място — за голям град само основната. */
+export const placeFinder = (stops: Map<string, Data>, idx: StopIndex) => {
+    const pointOf = (id: string): Pt | null => {
+        const s = stops.get(id);
+        return s && typeof s.lat === "number" && typeof s.lng === "number" ? { lat: s.lat, lng: s.lng } : null;
+    };
+    return (id: string): Pt[] => {
+        const main = pointOf(physicalStop(id, idx));
+        const kids = (idx.childrenOf.get(id) || []).map(pointOf).filter((p): p is Pt => !!p);
+        if (main && kids.every(k => metres(k, main) <= BIG_PLACE_M)) return kids.length ? kids : [main];
+        return main ? [main] : [];
+    };
+};
+
 export const computeTimes = (
     stops: Map<string, Data>,
     services: Map<string, Data>,
@@ -122,16 +126,7 @@ export const computeTimes = (
     tracks: TrackDay[],
 ): TimeSuggestion[] => {
     const idx = indexStops(stops);
-    const pointOf = (id: string): Pt | null => {
-        const s = stops.get(id);
-        return s && typeof s.lat === "number" && typeof s.lng === "number" ? { lat: s.lat, lng: s.lng } : null;
-    };
-    const placesOf = (id: string): Pt[] => {
-        const main = pointOf(physicalStop(id, idx));
-        const kids = (idx.childrenOf.get(id) || []).map(pointOf).filter((p): p is Pt => !!p);
-        if (main && kids.every(k => metres(k, main) <= BIG_PLACE_M)) return kids.length ? kids : [main];
-        return main ? [main] : [];
-    };
+    const placesOf = placeFinder(stops, idx);
 
     const years = [...new Set(tracks.map(t => Number(t.day.slice(0, 4))))];
     const holidays = new Set(years.flatMap(y => [...holidaysFor(y)]));
@@ -297,15 +292,11 @@ export interface TimesResult {
     suggestions: TimeSuggestion[];
 }
 
-export const suggestTimes = async (): Promise<TimesResult> => {
-    const db = admin.firestore();
+/** Пътят и картите на всички терминали за последните 60 дни. */
+export const loadTracks = async (db: admin.firestore.Firestore): Promise<TrackDay[]> => {
     const cutoff = new Date(Date.now() - LOOKBACK_DAYS * 86400000).toISOString().slice(0, 10);
     const id = admin.firestore.FieldPath.documentId();
-    const [stopSnap, serviceSnap, ttSnap, posSnap] = await Promise.all([
-        db.collection("stops").get(), db.collection("services").get(),
-        db.collection("timetables").get(), db.collection("positions").get(),
-    ]);
-
+    const posSnap = await db.collection("positions").get();
     const tracks: TrackDay[] = [];
     await Promise.all(posSnap.docs.map(async p => {
         const [days, seen] = await Promise.all([
@@ -327,6 +318,15 @@ export const suggestTimes = async (): Promise<TimesResult> => {
             });
         });
     }));
+    return tracks;
+};
+
+export const suggestTimes = async (): Promise<TimesResult> => {
+    const db = admin.firestore();
+    const [stopSnap, serviceSnap, ttSnap, tracks] = await Promise.all([
+        db.collection("stops").get(), db.collection("services").get(),
+        db.collection("timetables").get(), loadTracks(db),
+    ]);
 
     return {
         runAt: new Date().toISOString(),

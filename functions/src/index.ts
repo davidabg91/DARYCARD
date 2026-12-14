@@ -5,6 +5,7 @@ import { buildRealtime, encodeRealtime } from "./gtfsRt";
 import { handleDisruption, type DisruptionRequest } from "./disruptions";
 import { locateStops } from "./stopLocator";
 import { suggestTimes } from "./stopTimes";
+import { buildShapes } from "./lineShapes";
 import { buildCardList, cardPhotos, trustedDevice } from "./cardList";
 import { findDevice, pickOrigin, placeOf } from "./scanOrigin";
 import { indexChanged, mirrorClient, rebuildClientIndex } from "./clientIndex";
@@ -943,6 +944,22 @@ export const suggestTimesNow = functions
             throw new functions.https.HttpsError("permission-denied", "Само администратор.");
         }
         return await suggestTimes();
+    });
+
+/**
+ * Трасетата на линиите за shapes.txt — виж lineShapes.ts. Строи само новите и
+ * тези със сменени спирки; `left` > 0 значи, че трябва да се извика пак.
+ */
+export const buildShapesNow = functions
+    .runWith({ timeoutSeconds: 540, memory: "1GB" })
+    .https.onCall(async (data, context) => {
+        const uid = context.auth?.uid;
+        if (!uid) throw new functions.https.HttpsError("unauthenticated", "Трябва да сте влезли в системата.");
+        const caller = await admin.firestore().doc(`users/${uid}`).get();
+        if (caller.data()?.role !== "admin") {
+            throw new functions.https.HttpsError("permission-denied", "Само администратор.");
+        }
+        return await buildShapes(data?.all === true);
     });
 
 /**

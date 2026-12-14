@@ -1,5 +1,6 @@
 import * as admin from "firebase-admin";
 import { indexStops, physicalStop, placeOfStop } from "./stopModel";
+import { offLine, unpackLine } from "./shapeGeometry";
 import { strToU8, zipSync } from "fflate";
 
 /**
@@ -40,7 +41,7 @@ export interface GtfsReport {
     generatedAt: string;
     feedStart: string;
     feedEnd: string;
-    counts: { routes: number; stops: number; trips: number; stopTimes: number; services: number; fareProducts: number };
+    counts: { routes: number; stops: number; trips: number; stopTimes: number; services: number; fareProducts: number; shapes: number };
     problems: Problem[];
     /** Lines whose runs are driven and published under another line. */
     served: Array<{ name: string; by: string[] }>;
@@ -106,12 +107,17 @@ const todayInSofia = () => {
 
 export async function buildGtfs(): Promise<{ files: Record<string, string>; report: GtfsReport }> {
     const db = admin.firestore();
-    const [stopsSnap, servicesSnap, ttSnap, faresSnap] = await Promise.all([
+    const [stopsSnap, servicesSnap, ttSnap, faresSnap, shapesSnap] = await Promise.all([
         db.collection("stops").get(),
         db.collection("services").get(),
         db.collection("timetables").get(),
         db.collection("fares").get(),
+        db.collection("shapes").get(),
     ]);
+    // Трасетата — от lineShapes.ts.
+    const shapes = new Map(shapesSnap.docs.map(d => [d.id, unpackLine(d.get("points"))]));
+    const shapeRows: unknown[][] = [];
+    const usedShapes = new Set<string>();
 
     const problems: Problem[] = [];
     const err = (message: string) => problems.push({ level: "error", message });
@@ -181,7 +187,15 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
             // Counted per line and direction rather than named run by run: a line
             // just carried over from the website has dozens of runs with only a
             // departure time, and one line of report says it better than forty.
-            const skipped = { noService: 0, backwards: 0, tooFew: 0 };
+            const skipped = { noService: 0, backwards: 0, tooFew: 0, offShape: 0 };
+            const shapeId = `${route.id}_${dirId ? "B" : "A"}`;
+            const shape = shapes.get(shapeId) || [];
+            // Трасе, което не минава през спирка на курса, не е неговото.
+            const onShape = new Map(stopIds.map(id => {
+                const s = stops.get(id);
+                return [id, shape.length > 1 && hasPoint(s)
+                    && offLine({ lat: s!.lat as number, lng: s!.lng as number }, shape) <= 200] as const;
+            }));
             const dirLabel = `${name}, ${dirId ? "връщане" : "отиване"}`;
             trips.forEach((trip, n) => {
                 const serviceId = String(trip.serviceId || "");
@@ -198,8 +212,14 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
                 if (backwards) { skipped.backwards++; return; }
                 if (calls.length < 2) { skipped.tooFew++; return; }
 
+                const follows = calls.every(c => onShape.get(c.stopId));
+                if (!follows) skipped.offShape++;
                 const tripId = `${route.id}_${dirId}_${String(trip.id || n)}`;
-                tripRows.push([route.id, serviceId, tripId, stopName(calls[calls.length - 1].stopId), dirId]);
+                tripRows.push([route.id, serviceId, tripId, stopName(calls[calls.length - 1].stopId), dirId, follows ? shapeId : ""]);
+                if (follows && !usedShapes.has(shapeId)) {
+                    usedShapes.add(shapeId);
+                    shape.forEach((p, k) => shapeRows.push([shapeId, p.lat.toFixed(5), p.lng.toFixed(5), k + 1]));
+                }
                 calls.forEach((c, seq) => {
                     usedStops.add(c.stopId);
                     stopTimeRows.push([tripId, gtfsTime(c.minutes), gtfsTime(c.minutes), c.stopId, seq + 1]);
@@ -210,6 +230,7 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
             if (skipped.noService) err(`${dirLabel}: ${skipped.noService} курса без избрани дни на движение — пропуснати.`);
             if (skipped.backwards) err(`${dirLabel}: ${skipped.backwards} курса с часове, които вървят назад — пропуснати.`);
             if (skipped.tooFew) err(`${dirLabel}: ${skipped.tooFew} от ${trips.length} курса нямат час поне на две спирки с точка на картата (обикновено липсва часът на крайната спирка) — пропуснати.`);
+            if (skipped.offShape) warn(`${dirLabel}: ${skipped.offShape} курса без трасе${shape.length ? " — построеното не минава през всичките им спирки" : ""}.`);
         }
 
         if (!routeTrips) { warn(`${name}: няма разписание — линията не е включена.`); continue; }
@@ -318,7 +339,7 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
         ),
         "stops.txt": csv(["stop_id", "stop_code", "stop_name", "stop_lat", "stop_lon", "zone_id", "location_type", "parent_station"], stopRows),
         "routes.txt": csv(["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"], routeRows),
-        "trips.txt": csv(["route_id", "service_id", "trip_id", "trip_headsign", "direction_id"], tripRows),
+        "trips.txt": csv(["route_id", "service_id", "trip_id", "trip_headsign", "direction_id", "shape_id"], tripRows),
         "stop_times.txt": csv(["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"], stopTimeRows),
         "calendar.txt": csv(["service_id", ...DAYS, "start_date", "end_date"], calendarRows),
         "feed_info.txt": csv(
@@ -326,6 +347,7 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
             [[AGENCY.name, AGENCY.url, "bg", ymd(start), ymd(end), latestUpdate || new Date().toISOString(), AGENCY.email]]
         ),
     };
+    if (shapeRows.length) files["shapes.txt"] = csv(["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"], shapeRows);
     if (calendarDateRows.length) files["calendar_dates.txt"] = csv(["service_id", "date", "exception_type"], calendarDateRows);
     if (fareAttrRows.length) {
         files["fare_attributes.txt"] = csv(["fare_id", "price", "currency_type", "payment_method", "transfers", "agency_id"], fareAttrRows);
@@ -358,7 +380,7 @@ export async function buildGtfs(): Promise<{ files: Record<string, string>; repo
             counts: {
                 routes: routeRows.length, stops: usedStops.size, trips: tripRows.length,
                 stopTimes: stopTimeRows.length, services: calendarRows.length,
-                fareProducts: productRows.length,
+                fareProducts: productRows.length, shapes: usedShapes.size,
             },
             problems,
             served,

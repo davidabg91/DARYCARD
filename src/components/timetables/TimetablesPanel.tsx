@@ -18,6 +18,7 @@ import TimetableEditor from './TimetableEditor';
 import ComplianceCard from './ComplianceCard';
 import StopSuggestions from './StopSuggestions';
 import TimeSuggestions from './TimeSuggestions';
+import LineShapes from './LineShapes';
 import { addStopInPlace, linesEndingAt, makeMainStop, removePlace, removeStopInPlace } from './placeStops';
 import { RIDER_CATEGORIES, buildFareTable, sameFare } from '../../utils/fares';
 
@@ -391,6 +392,8 @@ const TimetablesPanel: React.FC = () => {
             {totalNoEnd > 0 && (
                 <TimeSuggestions stops={stops} services={services} timetables={timetables} who={currentUser?.username || ''} />
             )}
+
+            {lines.length > 0 && <LineShapes />}
 
             {/* ── Progress ─────────────────────────────────────────────── */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
