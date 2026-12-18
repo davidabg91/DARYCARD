@@ -36,6 +36,7 @@ import { useAuth } from '../context/AuthContext';
 import { ROUTE_METADATA, cardPrice } from '../data/routeMetadata';
 import { uploadClientPhoto, describeUploadError } from '../utils/photoStorage';
 import PaymentMethodSelector from '../components/PaymentMethodSelector';
+import DirectionManager, { type DirectionPayment } from '../components/DirectionManager';
 import { MIXED_METHOD, negativeAmountError, PAYMENT_METHODS } from '../data/paymentMethods';
 import { buildXlsx } from '../utils/xlsx';
 import { CARDS_MAPPING } from '../data/cardsMapping';
@@ -55,6 +56,7 @@ import {
 } from '../utils/cardRegistry';
 import { MUNICIPALITIES, MUNICIPALITY_CUSTOM, DEFAULT_MUNICIPALITY, needsMunicipality } from '../data/municipalities';
 import { useSchools, rememberSchool } from '../utils/customSchools';
+import SchoolPicker from '../components/SchoolPicker';
 import { useClientList } from '../utils/clientList';
 import { nameMatches, searchText } from '../utils/nameSearch';
 import { SERVICE_ROSTERS } from '../data/serviceRosters';
@@ -518,12 +520,18 @@ const AdminPanel: React.FC = () => {
     const [serviceReason, setServiceReason] = useState('');
     const [serviceYear, setServiceYear] = useState(new Date().getFullYear());
     const [selectedSchool, setSelectedSchool] = useState('');
-    const [customSchool, setCustomSchool] = useState('');
     // Municipality (община) for student & pensioner cards. `municipality` holds a
     // value from MUNICIPALITIES, '' (none) or MUNICIPALITY_CUSTOM; when custom,
     // the manual text lives in `customMunicipality`.
     const [municipality, setMunicipality] = useState('');
     const [customMunicipality, setCustomMunicipality] = useState('');
+    // Общината върви с училището. Община извън списъка се показва в полето „Друго“.
+    const applySchoolMunicipality = (school: string, muni = SCHOOL_MUNICIPALITY[school]) => {
+        const value = school ? (muni || DEFAULT_MUNICIPALITY) : '';
+        const listed = !value || MUNICIPALITIES.includes(value);
+        setMunicipality(listed ? value : MUNICIPALITY_CUSTOM);
+        setCustomMunicipality(listed ? '' : value);
+    };
     const [isWaitingForScan, setIsWaitingForScan] = useState(false);
 
     // Modal/Action State
@@ -536,12 +544,6 @@ const AdminPanel: React.FC = () => {
     const selectedClient = (selectedClientId && hotClients[selectedClientId]) || selectedClientRow;
     const [showActionModal, setShowActionModal] = useState(false);
     const [cancelReason, setCancelReason] = useState('');
-    const [newMonth, setNewMonth] = useState('');
-    const [newServiceYear, setNewServiceYear] = useState(new Date().getFullYear());
-    const [newAmount, setNewAmount] = useState('');
-    const [newPaymentMethod, setNewPaymentMethod] = useState('В брой');
-    const [newBankAmount, setNewBankAmount] = useState('');
-    const [newCashAmount, setNewCashAmount] = useState('');
     // Поправка на начина на плащане в историята. Ключът е дата+месец+сума —
     // същата тройка, по която се намира записът и при изтриване, защото
     // елементите на масива нямат собствен идентификатор.
@@ -549,9 +551,7 @@ const AdminPanel: React.FC = () => {
     const [editPayMethod, setEditPayMethod] = useState('В брой');
     const [editPayBank, setEditPayBank] = useState('');
     const [editPayCash, setEditPayCash] = useState('');
-    const [newRoute, setNewRoute] = useState('');
-
-    const [modalTab, setModalTab] = useState<'info' | 'actions' | 'history'>('info');
+    const [modalTab, setModalTab] = useState<'info' | 'actions' | 'history'>('actions');
     const [modalMessage, setModalMessage] = useState<{ text: string, type: 'success' | 'error' } | null>(null);
     // Последната успешна промяна по профила. Остава на видно място в прозореца
     // „Управление“ и след като потвърждението се затвори — за да е ясно, че
@@ -569,10 +569,10 @@ const AdminPanel: React.FC = () => {
             });
         }
     };
-    const runModalAction = async (action: () => Promise<void> | void) => {
-        if (modalBusy) return;
+    const runModalAction = async <T,>(action: () => Promise<T> | T): Promise<T | undefined> => {
+        if (modalBusy) return undefined;
         setModalBusy(true);
-        try { await action(); } finally { setModalBusy(false); }
+        try { return await action(); } finally { setModalBusy(false); }
     };
     // Потвърждението е за профила, който е отворен в момента. Затвори ли се
     // прозорецът (или се отвори друг клиент), старото не бива да излезе върху
@@ -583,11 +583,6 @@ const AdminPanel: React.FC = () => {
         setPrevModalKey(modalKey);
         setModalMessage(null);
     }
-    // Inline "смени направление" editor in Управление → ДЕЙСТВИЯ: which direction is
-    // being re-routed and the route picked to replace it.
-    const [changingDir, setChangingDir] = useState<string | null>(null);
-    const [changeDirTo, setChangeDirTo] = useState('');
-    const [changeDirBusy, setChangeDirBusy] = useState(false);
     // Inline "смени училище" editor for student cards, same place. Kept separate
     // from the registration form's school/община state so opening it here can
     // never clobber a half-filled new card.
@@ -610,8 +605,6 @@ const AdminPanel: React.FC = () => {
 
     // Never let an open editor carry over to another profile.
     useEffect(() => {
-        setChangingDir(null);
-        setChangeDirTo('');
         setChangingSchool(false);
         setChangingType(false);
     }, [selectedClient?.id, showActionModal]);
@@ -1021,21 +1014,6 @@ const AdminPanel: React.FC = () => {
         }
     }, [selectedRoute, cardType]);
 
-    // Auto-price logic for renewal modal
-    const selectedCardType = selectedClient?.cardType;
-    useEffect(() => {
-        if (selectedCardType === 'Служебна карта') { setNewAmount('0'); return; }
-        if (newRoute && ROUTE_METADATA[newRoute] && selectedClientId) {
-            const price = cardPrice(newRoute, selectedCardType);
-            if (price !== null) setNewAmount(price.toFixed(2));
-        }
-        // Зависи от вида на картата, а не от целия клиент: обектът се сменя при
-        // всяка промяна в документа му (и при сканиране на картата), а това не
-        // бива да връща вече въведена на ръка сума към цената по подразбиране.
-    }, [newRoute, selectedClientId, selectedCardType]);
-
-
-
     const toggleWaitingForScan = async () => {
         try {
             const newState = !isWaitingForScan;
@@ -1192,7 +1170,6 @@ const AdminPanel: React.FC = () => {
         if (!clientToEdit) return;
         openedEditId.current = editId;
         setSelectedClient(clientToEdit);
-        setNewRoute(clientToEdit.route);
         setShowActionModal(true);
         setActiveTab('clients');
     }, [location.search, clients]);
@@ -1340,6 +1317,10 @@ const AdminPanel: React.FC = () => {
             return;
         }
 
+        if (cardType === 'Ученическа карта' && !selectedSchool) {
+            setMessage({ text: 'Моля, изберете училище от списъка или го добавете.', type: 'error' });
+            return;
+        }
         // Teachers require an община; disabled cards require an address (like pensioners).
         const resolvedMunicipality = municipality === MUNICIPALITY_CUSTOM ? customMunicipality.trim() : municipality;
         if (needsMunicipality(cardType) && !resolvedMunicipality) {
@@ -1478,7 +1459,7 @@ const AdminPanel: React.FC = () => {
             ...(photoUploadError ? { photoUploadError } : {}),
             address: (cardType === 'Пенсионерска карта' || cardType === 'Инвалидна карта') ? address : '',
             serviceReason: isServiceCard ? serviceReason.trim() : '',
-            school: cardType === 'Ученическа карта' ? (selectedSchool === 'custom' ? customSchool : selectedSchool) : '',
+            school: cardType === 'Ученическа карта' ? selectedSchool : '',
             municipality: needsMunicipality(cardType) ? resolvedMunicipality : '',
             cardNumber: resolvedCardNumber,
             createdAt: nowIso,
@@ -1493,9 +1474,6 @@ const AdminPanel: React.FC = () => {
         };
 
         await saveClient(newClient);
-        if (cardType === 'Ученическа карта' && selectedSchool === 'custom') {
-            void rememberSchool(customSchool, resolvedMunicipality, currentUser?.username);
-        }
         // Отбелязваме в регистъра, че картата вече е дадена (само за новите партиди).
         if (registryCardNumber) await markCardAssigned(generatedId, generatedId);
         const cardNum = getClientCardNumber(newClient);
@@ -1515,7 +1493,7 @@ const AdminPanel: React.FC = () => {
             
             if (isNew) {
                 setRegistrationSuccess(client);
-                setClientName(''); setCardType('Нормална карта'); setAddress(''); setServiceReason(''); setServiceYear(new Date().getFullYear()); setSelectedSchool(''); setCustomSchool(''); setMunicipality(''); setCustomMunicipality(''); setAmountPaid(''); setExpiryDate(getDefaultExpiryMonth()); setPaymentMethod('В брой'); setBankAmount(''); setCashAmount(''); setPhotoDataURL(null); setNfcLinkId('');
+                setClientName(''); setCardType('Нормална карта'); setAddress(''); setServiceReason(''); setServiceYear(new Date().getFullYear()); setSelectedSchool(''); setMunicipality(''); setCustomMunicipality(''); setAmountPaid(''); setExpiryDate(getDefaultExpiryMonth()); setPaymentMethod('В брой'); setBankAmount(''); setCashAmount(''); setPhotoDataURL(null); setNfcLinkId('');
                 setShowActionModal(false);
                 setSelectedClient(null);
             } else {
@@ -1532,9 +1510,14 @@ const AdminPanel: React.FC = () => {
         }
     };
 
-    const renewClient = async () => {
-        if (!selectedClient) return;
-        
+    // Подновява направление или добавя ново — според това дали вече е на картата.
+    // Връща true, щом плащането е записано.
+    const renewClient = async ({
+        route: newRoute, month: newMonth, serviceYear: newServiceYear, amount: newAmount,
+        paymentMethod: newPaymentMethod, bankAmount: newBankAmount, cashAmount: newCashAmount,
+    }: DirectionPayment): Promise<boolean> => {
+        if (!selectedClient) return false;
+
         const isMixedRenew = newPaymentMethod === MIXED_METHOD;
         const renewBank = Number(newBankAmount) || 0;
         const renewCash = Number(newCashAmount) || 0;
@@ -1544,7 +1527,7 @@ const AdminPanel: React.FC = () => {
         // Service cards renew for a whole year (unpaid): append all 12 monthly
         // entries of the chosen year and set the expiry to that December.
         if (isServiceCard) {
-            if (!newRoute) { announceModal({ text: 'Моля, изберете направление.', type: 'error' }); return; }
+            if (!newRoute) { announceModal({ text: 'Моля, изберете направление.', type: 'error' }); return false; }
             const isoNowSvc = new Date().toISOString();
             const curRoutesSvc = getClientRoutes(selectedClient);
             const newRoutesSvc = curRoutesSvc.includes(newRoute) ? curRoutesSvc : [...curRoutesSvc, newRoute];
@@ -1568,24 +1551,24 @@ const AdminPanel: React.FC = () => {
             } catch (err) {
                 console.error(err);
                 announceModal({ text: 'Грешка при подновяване.', type: 'error' });
-                return;
+                return false;
             }
             const cardNumSvc = getClientCardNumber(selectedClient);
             const nameSvc = cardNumSvc ? `${selectedClient.name} (Карта № ${cardNumSvc})` : selectedClient.name;
             await logGlobalActivity(isNewDirSvc ? 'Добавяне на направление' : 'Подновяване', nameSvc, `Служебна карта, направление ${newRoute} за цялата ${newServiceYear} г.`, 0);
             announceModal({ text: `${isNewDirSvc ? 'Добавено' : 'Подновено'} направление „${newRoute}" (служебна) за цялата ${newServiceYear} г.`, type: 'success' });
-            return;
+            return true;
         }
 
         const renewAmountError = negativeAmountError(effectiveNewAmount, isMixedRenew ? [renewBank, renewCash] : []);
         if (renewAmountError) {
             announceModal({ text: renewAmountError, type: 'error' });
-            return;
+            return false;
         }
 
         if (!newMonth || !newRoute || (effectiveNewAmount <= 0 && !isServiceCard) || Number.isNaN(effectiveNewAmount)) {
             announceModal({ text: isMixedRenew ? 'Моля, въведете месец, курс и сумите за смесеното плащане.' : 'Моля, въведете валиден месец, сума и курс.', type: 'error' });
-            return;
+            return false;
         }
 
         // Prevent a duplicate payment: this direction is already paid for this month.
@@ -1594,7 +1577,7 @@ const AdminPanel: React.FC = () => {
                 text: `Вече има платен абонамент за направление „${newRoute}" за месец ${newMonth}. Второ плащане за същия месец не е разрешено.`,
                 type: 'error'
             });
-            return;
+            return false;
         }
 
         const renewPaymentLabel = isMixedRenew ? `Смесено (Банка: ${renewBank.toFixed(2)} / Кеш: ${renewCash.toFixed(2)})` : newPaymentMethod;
@@ -1637,7 +1620,7 @@ const AdminPanel: React.FC = () => {
         } catch (err) {
             console.error(err);
             announceModal({ text: 'Грешка при подновяване.', type: 'error' });
-            return;
+            return false;
         }
 
         const cardNum = getClientCardNumber(selectedClient);
@@ -1647,11 +1630,7 @@ const AdminPanel: React.FC = () => {
             text: `${isNewDir ? 'Добавено' : 'Подновено'} направление „${newRoute}" за ${newMonth}. Сума: ${effectiveNewAmount.toFixed(2)} €.`,
             type: 'success'
         });
-        setNewMonth('');
-        setNewAmount('');
-        setNewPaymentMethod('В брой');
-        setNewBankAmount('');
-        setNewCashAmount('');
+        return true;
     };
 
     // Renew every selected client for the chosen month at each one's own price
@@ -1898,7 +1877,6 @@ const AdminPanel: React.FC = () => {
 
         // Reflect immediately in the open modal.
         setSelectedClient({ ...selectedClient, routes: remaining, route: remaining.join(', ') });
-        if (!remaining.includes(newRoute)) setNewRoute(remaining[0] || '');
 
         const cardNum = getClientCardNumber(selectedClient);
         const nameWithCard = cardNum ? `${selectedClient.name} (Карта № ${cardNum})` : selectedClient.name;
@@ -1912,24 +1890,19 @@ const AdminPanel: React.FC = () => {
     // month doesn't pay twice. Past months stay attributed to the old direction so
     // the finance reports keep showing where the money actually came from.
     // Moderators may do this too (unlike deleting) — every change is written to the
-    // global activity log, where admins see it in ОДИТ.
-    const changeDirection = async (oldDir: string, targetDir: string) => {
-        if (!selectedClient || !isStaff) return;
+    // global activity log, where admins see it in ОДИТ. Прегледът „преди → след“ в
+    // DirectionManager стои точно над бутона, затова тук няма отделно потвърждение.
+    const changeDirection = async (oldDir: string, targetDir: string): Promise<boolean> => {
+        if (!selectedClient || !isStaff) return false;
         if (!targetDir || targetDir === oldDir) {
             announceModal({ text: 'Изберете различно направление.', type: 'error' });
-            return;
+            return false;
         }
         if (getClientRoutes(selectedClient).includes(targetDir)) {
             announceModal({ text: `Клиентът вече има направление „${targetDir}". Изберете друго.`, type: 'error' });
-            return;
+            return false;
         }
         const thisMonth = new Date().toISOString().substring(0, 7);
-        if (!window.confirm(
-            `Да се смени ли направление „${oldDir}" с „${targetDir}"?\n\n` +
-            `Платените месеци от ${thisMonth} нататък се прехвърлят към новото направление. ` +
-            `Миналите месеци остават записани към „${oldDir}".`
-        )) return;
-
         const isoNow = new Date().toISOString();
         let newRoutes: string[] = [];
         let newRenewalHistory: NonNullable<Client['renewalHistory']> = [];
@@ -1938,7 +1911,6 @@ const AdminPanel: React.FC = () => {
         // Transaction: rewriting the whole renewalHistory array from the freshest
         // document (not the stale in-memory copy) keeps a payment another moderator
         // added in the meantime from being wiped.
-        setChangeDirBusy(true);
         try {
             await runTransaction(db, async (tx) => {
                 const ref = doc(db, 'clients', selectedClient.id);
@@ -1976,18 +1948,13 @@ const AdminPanel: React.FC = () => {
             });
         } catch (err) {
             console.error(err);
-            setChangeDirBusy(false);
             announceModal({ text: err instanceof Error ? err.message : 'Грешка при смяна на направлението.', type: 'error' });
-            return;
+            return false;
         }
-        setChangeDirBusy(false);
 
         // Reflect immediately in the open modal (the clients listener refreshes the
         // list, but `selectedClient` is a separate copy).
         setSelectedClient({ ...selectedClient, routes: newRoutes, route: newRoutes.join(', '), renewalHistory: newRenewalHistory });
-        if (newRoute === oldDir) setNewRoute(targetDir);
-        setChangingDir(null);
-        setChangeDirTo('');
 
         const cardNumCh = getClientCardNumber(selectedClient);
         const nameCh = cardNumCh ? `${selectedClient.name} (Карта № ${cardNumCh})` : selectedClient.name;
@@ -1997,9 +1964,10 @@ const AdminPanel: React.FC = () => {
             `„${oldDir}" → „${targetDir}"` + (moved ? ` | Прехвърлени ${moved} платени месеца (от ${thisMonth} нататък)` : ' | Без прехвърлени плащания')
         );
         announceModal({
-            text: `Направлението е сменено: „${oldDir}" → „${targetDir}".` + (moved ? ` Прехвърлени са ${moved} платени месеца.` : ''),
+            text: `Направлението е сменено: „${oldDir}" → „${targetDir}".` + (moved === 1 ? ' Прехвърлен е 1 платен месец.' : moved ? ` Прехвърлени са ${moved} платени месеца.` : ''),
             type: 'success'
         });
+        return true;
     };
 
     // Move a student to another school — e.g. the child transferred. The община
@@ -4860,7 +4828,7 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
                                                     </td>
                                                     <td style={{ display: 'flex', gap: '0.5rem' }}>
                                                         <button
-                                                            onClick={() => { setSelectedClient(client); setNewRoute(getClientRoutes(client)[0] || ''); setShowActionModal(true); }}
+                                                            onClick={() => { setSelectedClient(client); setShowActionModal(true); }}
                                                             style={{ padding: '0.4rem 0.8rem', borderRadius: '6px', border: '1px solid var(--surface-border)', fontSize: '0.75rem', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#fff' }}
                                                         >
                                                             Управление
@@ -4975,7 +4943,7 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
 
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: '0.5rem' }}>
                                             <button
-                                                onClick={() => { setSelectedClient(client); setNewRoute(getClientRoutes(client)[0] || ''); setShowActionModal(true); }}
+                                                onClick={() => { setSelectedClient(client); setShowActionModal(true); }}
                                                 style={{ padding: '0.7rem', borderRadius: '8px', border: '1px solid var(--surface-border)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', background: 'var(--primary-color)', color: '#fff' }}
                                             >
                                                 Управление
@@ -5240,7 +5208,8 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
                                             // Students get their община from the school choice; the other
                                             // община-bearing types default to Плевен; the rest carry none.
                                             if (val === 'Ученическа карта') {
-                                                setMunicipality(selectedSchool && selectedSchool !== 'custom' ? (SCHOOL_MUNICIPALITY[selectedSchool] || DEFAULT_MUNICIPALITY) : '');
+                                                applySchoolMunicipality(selectedSchool);
+                                                return;
                                             } else if (needsMunicipality(val)) {
                                                 setMunicipality(DEFAULT_MUNICIPALITY);
                                             } else {
@@ -5301,44 +5270,18 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
                                         <div style={{ animation: 'fadeIn 0.3s ease', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                                             <div>
                                                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--primary-color)', fontWeight: 700 }}>Училище</label>
-                                                <select 
-                                                    style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', background: 'var(--bg-color)', border: '1px solid var(--primary-color)', color: 'white' }} 
+                                                <SchoolPicker
+                                                    schools={SCHOOLS}
+                                                    municipalityOf={SCHOOL_MUNICIPALITY}
                                                     value={selectedSchool}
-                                                    onChange={e => {
-                                                        const val = e.target.value;
-                                                        setSelectedSchool(val);
-                                                        // Predefined (Pleven) school → auto Плевен. Custom school → leave
-                                                        // empty so the operator picks/enters the община manually.
-                                                        if (val === 'custom' || val === '') {
-                                                            setMunicipality('');
-                                                        } else {
-                                                            setMunicipality(SCHOOL_MUNICIPALITY[val] || DEFAULT_MUNICIPALITY);
-                                                        }
-                                                        setCustomMunicipality('');
-                                                    }}
-                                                    required={cardType === 'Ученическа карта'}
-                                                >
-                                                    <option value="">-- Изберете Училище --</option>
-                                                    {SCHOOLS.map(s => <option key={s} value={s}>{s}</option>)}
-                                                    <option value="custom">Друго (въведи ръчно)...</option>
-                                                </select>
+                                                    onChange={(school, muni) => { setSelectedSchool(school); applySchoolMunicipality(school, muni); }}
+                                                    addedBy={currentUser?.username}
+                                                />
                                             </div>
-                                            {selectedSchool === 'custom' && (
-                                                <div style={{ animation: 'slideDown 0.3s ease' }}>
-                                                    <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Име на Училището</label>
-                                                    <input 
-                                                        type="text" 
-                                                        style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--surface-border)' }} 
-                                                        value={customSchool} 
-                                                        onChange={e => setCustomSchool(e.target.value)} 
-                                                        placeholder="Въведете училище тук..."
-                                                        required={selectedSchool === 'custom'}
-                                                    />
-                                                </div>
-                                            )}
                                         </div>
                                     )}
-                                    {needsMunicipality(cardType) && (
+                                    {/* При ученик общината идва с училището — полето излиза, след като е избрано. */}
+                                    {needsMunicipality(cardType) && (cardType !== 'Ученическа карта' || !!selectedSchool) && (
                                         <div style={{ animation: 'fadeIn 0.3s ease', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                                             <div>
                                                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--accent-color)', fontWeight: 700 }}>Община</label>
@@ -6181,7 +6124,7 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
                             )}
 
                             {/* Content */}
-                            <div style={{ padding: '1.5rem', minHeight: '300px', maxHeight: '70vh', overflowY: 'auto', position: 'relative' }}>
+                            <div className="modal-scroll" style={{ padding: isMobile ? '1rem' : '1.5rem', minHeight: '300px', maxHeight: '70vh', overflowY: 'auto', position: 'relative' }}>
                                 {modalTab === 'info' && (
                                     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '0.75rem' : '1rem', animation: 'fadeIn 0.3s ease' }}>
                                         <div style={{ padding: '1.25rem', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid var(--surface-border)' }}>
@@ -6221,76 +6164,23 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
 
                                 {modalTab === 'actions' && (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', animation: 'fadeIn 0.3s ease' }}>
-                                        {/* Directions & subscriptions status */}
-                                        <div style={{ padding: isMobile ? '1.25rem' : '1.5rem', borderRadius: '12px', background: 'rgba(0,173,181,0.04)', border: '1px solid rgba(0,173,181,0.15)' }}>
-                                            <h4 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--primary-color)', margin: '0 0 1rem 0', fontSize: isMobile ? '1rem' : '1.1rem' }}><Bus size={18} /> Направления (за {currentMonthIso})</h4>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                                {getClientRoutes(selectedClient).map(dir => {
-                                                    const paid = isDirectionPaid(selectedClient, dir, currentMonthIso);
-                                                    const canDelete = isAdmin && getClientRoutes(selectedClient).length > 1;
-                                                    const isChanging = changingDir === dir;
-                                                    const taken = getClientRoutes(selectedClient);
-                                                    return (
-                                                        <div key={dir} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', padding: '0.6rem 0.9rem', background: 'rgba(255,255,255,0.03)', borderRadius: '10px', border: `1px solid ${isChanging ? 'rgba(0,173,181,0.45)' : 'var(--surface-border)'}` }}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                                                <span style={{ fontWeight: 700, marginRight: 'auto' }}>{dir}</span>
-                                                                <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '0.2rem 0.6rem', borderRadius: '50px', background: paid ? 'rgba(0,230,118,0.12)' : 'rgba(255,82,82,0.12)', color: paid ? '#00e676' : '#ff5252' }}>
-                                                                    {paid ? '✓ Платено' : '✗ Неплатено'}
-                                                                </span>
-                                                                {isStaff && (
-                                                                    <button
-                                                                        onClick={() => { setChangingDir(isChanging ? null : dir); setChangeDirTo(''); }}
-                                                                        title="Смени направлението"
-                                                                        style={{ background: isChanging ? 'rgba(0,173,181,0.25)' : 'rgba(0,173,181,0.1)', border: '1px solid rgba(0,173,181,0.35)', color: 'var(--primary-color)', borderRadius: '8px', padding: '0.35rem 0.5rem', cursor: 'pointer', display: 'flex', alignItems: 'center', flexShrink: 0 }}
-                                                                    >
-                                                                        <ArrowLeftRight size={14} />
-                                                                    </button>
-                                                                )}
-                                                                {canDelete && (
-                                                                    <button
-                                                                        onClick={() => deleteDirection(dir)}
-                                                                        title="Премахни направлението"
-                                                                        style={{ background: 'rgba(255,82,82,0.1)', border: '1px solid rgba(255,82,82,0.3)', color: '#ff5252', borderRadius: '8px', padding: '0.35rem 0.5rem', cursor: 'pointer', display: 'flex', alignItems: 'center', flexShrink: 0 }}
-                                                                    >
-                                                                        <Trash2 size={14} />
-                                                                    </button>
-                                                                )}
-                                                            </div>
-                                                            {isChanging && (
-                                                                <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '0.5rem', borderTop: '1px dashed var(--surface-border)', paddingTop: '0.6rem' }}>
-                                                                    <select
-                                                                        value={changeDirTo}
-                                                                        onChange={e => setChangeDirTo(e.target.value)}
-                                                                        style={{ flex: 1, minWidth: 0, padding: '0.55rem', background: 'rgba(0,0,0,0.25)', border: '1px solid var(--surface-border)', borderRadius: '8px', color: '#fff', colorScheme: 'dark', fontSize: '0.85rem' }}
-                                                                    >
-                                                                        <option value="" style={{ background: '#222' }}>— ново направление —</option>
-                                                                        {ROUTES.filter(r => !taken.includes(r)).map(r => <option key={r} value={r} style={{ background: '#222' }}>{r}</option>)}
-                                                                    </select>
-                                                                    <button
-                                                                        onClick={() => changeDirection(dir, changeDirTo)}
-                                                                        disabled={!changeDirTo || changeDirBusy}
-                                                                        style={{ background: 'var(--primary-color)', border: 'none', color: '#fff', borderRadius: '8px', padding: '0.55rem 1rem', fontWeight: 800, fontSize: '0.8rem', cursor: (!changeDirTo || changeDirBusy) ? 'default' : 'pointer', opacity: (!changeDirTo || changeDirBusy) ? 0.45 : 1, flexShrink: 0 }}
-                                                                    >
-                                                                        {changeDirBusy ? 'Записване...' : 'Смени'}
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => { setChangingDir(null); setChangeDirTo(''); }}
-                                                                        style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid var(--surface-border)', color: 'var(--text-secondary)', borderRadius: '8px', padding: '0.55rem 1rem', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', flexShrink: 0 }}
-                                                                    >
-                                                                        Отказ
-                                                                    </button>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.75rem' }}>
-                                                За да <b>добавиш ново направление</b> или да <b>подновиш</b> — избери маршрута долу в „Подновяване". Ново направление се добавя; съществуващо се подновява.
-                                                <br />
-                                                За да <b>смениш направление</b> (клиентът пътува по друга линия) — натисни ⇄ до него. Платените месеци от текущия нататък се прехвърлят; миналите остават към старото.
-                                            </div>
-                                        </div>
+                                        {/* Направления: подновяване, добавяне, смяна */}
+                                        <DirectionManager
+                                            key={selectedClient.id}
+                                            directions={getClientRoutes(selectedClient)}
+                                            renewalHistory={selectedClient.renewalHistory}
+                                            cardType={selectedClient.cardType}
+                                            isCanceled={selectedClient.isCanceled}
+                                            allRoutes={ROUTES}
+                                            serviceYears={getServiceYearOptions()}
+                                            currentMonth={currentMonthIso}
+                                            isMobile={isMobile}
+                                            busy={modalBusy}
+                                            canDelete={isAdmin}
+                                            onPay={async payment => !!(await runModalAction(() => renewClient(payment)))}
+                                            onChange={async (from, to) => !!(await runModalAction(() => changeDirection(from, to)))}
+                                            onDelete={deleteDirection}
+                                        />
 
                                         {/* Вид на картата — вижда го всеки служител, сменя го само администратор */}
                                         <div style={{ padding: isMobile ? '1.25rem' : '1.5rem', borderRadius: '12px', background: 'rgba(130,177,255,0.05)', border: '1px solid rgba(130,177,255,0.2)' }}>
@@ -6522,64 +6412,6 @@ if(!imgs.length){ setTimeout(go,200); } else { var left=imgs.length; var tick=fu
                                             </div>
                                         </div>
                                         )}
-
-                                        {/* Renew / add direction */}
-                                        <div style={{ padding: isMobile ? '1.25rem' : '1.5rem', borderRadius: '12px', background: 'rgba(0,255,150,0.03)', border: '1px solid rgba(0,255,150,0.1)' }}>
-                                            <h4 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--success-color)', margin: '0 0 1rem 0', fontSize: isMobile ? '1rem' : '1.1rem' }}><RefreshCw size={18} /> Подновяване / добави направление</h4>
-                                            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '0.75rem' : '1rem', marginBottom: '1rem' }}>
-                                                {selectedClient.cardType === 'Служебна карта' ? (
-                                                    <div style={{ gridColumn: 'span 2' }}>
-                                                        <label style={{ display: 'block', fontSize: '0.7rem', color: '#4dd0e1', marginBottom: '0.3rem', fontWeight: 700 }}>Абонамент за цялата година</label>
-                                                        <select
-                                                            style={{ width: '100%', padding: '0.6rem', background: 'rgba(0,0,0,0.2)', border: '1px solid rgba(77, 208, 225, 0.3)', borderRadius: '6px', color: '#fff', colorScheme: 'dark' }}
-                                                            value={newServiceYear}
-                                                            onChange={e => setNewServiceYear(Number(e.target.value))}
-                                                        >
-                                                            {getServiceYearOptions().map(y => <option key={y} value={y} style={{ background: '#222' }}>{y} г. (Януари – Декември)</option>)}
-                                                        </select>
-                                                        <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.4rem' }}>
-                                                            Служебната карта е безплатна – ще стане валидна за всичките 12 месеца на избраната година.
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                <>
-                                                <div>
-                                                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>Месец</label>
-                                                    <input type="month" style={{ width: '100%', padding: '0.6rem', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--surface-border)', borderRadius: '6px', color: '#fff', colorScheme: 'dark' }} value={newMonth} onChange={e => setNewMonth(e.target.value)} />
-                                                </div>
-                                                <div>
-                                                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>Сума (€)</label>
-                                                    <input type="number" min="0" placeholder="0.00" style={{ width: '100%', padding: '0.6rem', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--surface-border)', borderRadius: '6px', color: '#fff' }} value={newAmount} onChange={e => setNewAmount(e.target.value)} />
-                                                </div>
-                                                </>
-                                                )}
-                                                <div style={{ gridColumn: 'span 2' }}>
-                                                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>Курс (Маршрут)</label>
-                                                    <select
-                                                        style={{ width: '100%', padding: '0.6rem', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--surface-border)', borderRadius: '6px', color: '#fff', colorScheme: 'dark' }}
-                                                        value={newRoute}
-                                                        onChange={e => setNewRoute(e.target.value)}
-                                                    >
-                                                        {ROUTES.map(r => <option key={r} value={r} style={{ background: '#222' }}>{r}</option>)}
-                                                    </select>
-                                                </div>
-                                                {selectedClient.cardType !== 'Служебна карта' && (
-                                                <div style={{ gridColumn: 'span 2' }}>
-                                                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>Начин на плащане</label>
-                                                    <PaymentMethodSelector
-                                                        value={newPaymentMethod}
-                                                        onChange={(m) => { setNewPaymentMethod(m); if (m === MIXED_METHOD && !newBankAmount && !newCashAmount) { setNewBankAmount(newAmount || ''); setNewCashAmount('0'); } }}
-                                                        bankAmount={newBankAmount}
-                                                        cashAmount={newCashAmount}
-                                                        onBankAmountChange={setNewBankAmount}
-                                                        onCashAmountChange={setNewCashAmount}
-                                                        activeColor="var(--success-color)"
-                                                    />
-                                                </div>
-                                                )}
-                                            </div>
-                                            <button onClick={() => runModalAction(renewClient)} disabled={modalBusy} style={{ width: '100%', background: 'var(--success-color)', color: '#ffffff', padding: '0.75rem', borderRadius: '8px', fontWeight: 700, cursor: modalBusy ? 'default' : 'pointer', border: 'none', opacity: modalBusy ? 0.5 : 1 }}>{modalBusy ? 'Записване…' : 'Поднови Абонамент'}</button>
-                                        </div>
 
                                         {/* Cancel / restore — анулирана карта се връща обратно оттук */}
                                         {selectedClient.isCanceled ? (

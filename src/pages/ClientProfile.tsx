@@ -22,7 +22,8 @@ import { MIXED_METHOD, negativeAmountError } from '../data/paymentMethods';
 import { CARDS_MAPPING } from '../data/cardsMapping';
 import { lookupCardNumber, markCardAssigned } from '../utils/cardRegistry';
 import { MUNICIPALITIES, MUNICIPALITY_CUSTOM, DEFAULT_MUNICIPALITY, needsMunicipality } from '../data/municipalities';
-import { useSchools, rememberSchool } from '../utils/customSchools';
+import { useSchools } from '../utils/customSchools';
+import SchoolPicker from '../components/SchoolPicker';
 import { paidThroughMonth } from '../utils/paidThrough';
 import { scanContext } from '../utils/scanContext';
 
@@ -227,11 +228,17 @@ const ClientProfile: React.FC = () => {
     const [regName, setRegName] = useState('');
     const [regCardType, setRegCardType] = useState('Нормална карта');
     const [regSelectedSchool, setRegSelectedSchool] = useState('');
-    const [regCustomSchool, setRegCustomSchool] = useState('');
     // Вградените училища плюс запомнените ръчно въведени.
     const { schools: SCHOOLS, municipalityOf: SCHOOL_MUNICIPALITY } = useSchools(!!currentUser);
     const [regMunicipality, setRegMunicipality] = useState('');
     const [regCustomMunicipality, setRegCustomMunicipality] = useState('');
+    // Общината върви с училището. Община извън списъка се показва в полето „Друго“.
+    const applySchoolMunicipality = (school: string, muni = SCHOOL_MUNICIPALITY[school]) => {
+        const value = school ? (muni || DEFAULT_MUNICIPALITY) : '';
+        const listed = !value || MUNICIPALITIES.includes(value);
+        setRegMunicipality(listed ? value : MUNICIPALITY_CUSTOM);
+        setRegCustomMunicipality(listed ? '' : value);
+    };
     const [regRoute, setRegRoute] = useState('');
     const [regAmount, setRegAmount] = useState('50');
     const [regPaymentMethod, setRegPaymentMethod] = useState('В брой');
@@ -701,6 +708,10 @@ const ClientProfile: React.FC = () => {
             alert(`Кодът "${id}" не е в списъка с картите на системата, затова няма номер на карта.\n\nПроверете картата и сканирайте отново. Ако е нова карта, тя първо трябва да се генерира от таб NFC КОДОВЕ.`);
             return;
         }
+        if (regCardType === 'Ученическа карта' && !regSelectedSchool) {
+            alert('Моля, изберете училище от списъка или го добавете.');
+            return;
+        }
         // Teachers require an община; disabled cards require an address (like pensioners).
         const resolvedMunicipality = regMunicipality === MUNICIPALITY_CUSTOM ? regCustomMunicipality.trim() : regMunicipality;
         if (needsMunicipality(regCardType) && !resolvedMunicipality) {
@@ -774,7 +785,7 @@ const ClientProfile: React.FC = () => {
             cardType: regCardType,
             address: (regCardType === 'Пенсионерска карта' || regCardType === 'Инвалидна карта') ? regAddress : '',
             serviceReason: isServiceCard ? regServiceReason.trim() : '',
-            school: regCardType === 'Ученическа карта' ? (regSelectedSchool === 'custom' ? regCustomSchool : regSelectedSchool) : '',
+            school: regCardType === 'Ученическа карта' ? regSelectedSchool : '',
             municipality: needsMunicipality(regCardType) ? resolvedMunicipality : '',
             cardNumber: knownCardNumber,
             expiryDate: expiryMonth,
@@ -795,9 +806,6 @@ const ClientProfile: React.FC = () => {
         try {
             setLoading(true);
             await setDoc(doc(db, 'clients', id), newClient);
-            if (regCardType === 'Ученическа карта' && regSelectedSchool === 'custom') {
-                void rememberSchool(regCustomSchool, resolvedMunicipality, currentUser?.username);
-            }
             // Отбелязваме в регистъра, че картата вече е дадена (само за новите партиди).
             if (!CARDS_MAPPING[id]) await markCardAssigned(id, id);
             
@@ -1467,8 +1475,8 @@ const ClientProfile: React.FC = () => {
                                 <div><label style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.4)', marginBottom: '0.4rem', display: 'block' }}>ВИД КАРТА</label><select value={regCardType} onChange={e => {
                                     const val = e.target.value;
                                     setRegCardType(val);
-                                    if (val === 'Ученическа карта') setRegMunicipality(regSelectedSchool && regSelectedSchool !== 'custom' ? (SCHOOL_MUNICIPALITY[regSelectedSchool] || DEFAULT_MUNICIPALITY) : '');
-                                    else if (needsMunicipality(val)) setRegMunicipality(DEFAULT_MUNICIPALITY);
+                                    if (val === 'Ученическа карта') { applySchoolMunicipality(regSelectedSchool); return; }
+                                    if (needsMunicipality(val)) setRegMunicipality(DEFAULT_MUNICIPALITY);
                                     else setRegMunicipality('');
                                     setRegCustomMunicipality('');
                                 }} style={{ width: '100%', padding: '1rem', background: '#222', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', color: '#fff', outline: 'none' }}>
@@ -1483,35 +1491,14 @@ const ClientProfile: React.FC = () => {
                                     <div style={{ animation: 'fadeIn 0.3s ease', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         <div>
                                             <label style={{ fontSize: '0.8rem', color: 'var(--primary-color)', marginBottom: '0.4rem', display: 'block', fontWeight: 800 }}>УЧИЛИЩЕ</label>
-                                            <select
+                                            <SchoolPicker
+                                                schools={SCHOOLS}
+                                                municipalityOf={SCHOOL_MUNICIPALITY}
                                                 value={regSelectedSchool}
-                                                onChange={e => {
-                                                    const val = e.target.value;
-                                                    setRegSelectedSchool(val);
-                                                    if (val === 'custom' || val === '') setRegMunicipality('');
-                                                    else setRegMunicipality(SCHOOL_MUNICIPALITY[val] || DEFAULT_MUNICIPALITY);
-                                                    setRegCustomMunicipality('');
-                                                }}
-                                                style={{ width: '100%', padding: '1rem', background: '#222', border: '1px solid var(--primary-color)', borderRadius: '12px', color: '#fff', outline: 'none' }}
-                                                required={regCardType === 'Ученическа карта'}
-                                            >
-                                                <option value="">Избери училище...</option>
-                                                {SCHOOLS.map(s => <option key={s} value={s}>{s}</option>)}
-                                                <option value="custom">Друго (въведи ръчно)...</option>
-                                            </select>
+                                                onChange={(school, muni) => { setRegSelectedSchool(school); applySchoolMunicipality(school, muni); }}
+                                                addedBy={currentUser?.username}
+                                            />
                                         </div>
-                                        {regSelectedSchool === 'custom' && (
-                                            <div style={{ animation: 'slideDown 0.3s ease' }}>
-                                                <label style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.4)', marginBottom: '0.4rem', display: 'block' }}>ИМЕ НА УЧИЛИЩЕ</label>
-                                                <input 
-                                                    value={regCustomSchool} 
-                                                    onChange={e => setRegCustomSchool(e.target.value)} 
-                                                    style={{ width: '100%', padding: '1rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', color: '#fff', outline: 'none' }} 
-                                                    placeholder="Въведи училище..." 
-                                                    required={regSelectedSchool === 'custom'}
-                                                />
-                                            </div>
-                                        )}
                                     </div>
                                 )}
                                 {(regCardType === 'Пенсионерска карта' || regCardType === 'Инвалидна карта') && (
@@ -1526,7 +1513,8 @@ const ClientProfile: React.FC = () => {
                                         />
                                     </div>
                                 )}
-                                {needsMunicipality(regCardType) && (
+                                {/* При ученик общината идва с училището — полето излиза, след като е избрано. */}
+                                {needsMunicipality(regCardType) && (regCardType !== 'Ученическа карта' || !!regSelectedSchool) && (
                                     <div style={{ animation: 'fadeIn 0.3s ease', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         <div>
                                             <label style={{ fontSize: '0.8rem', color: '#7dd3fc', marginBottom: '0.4rem', display: 'block', fontWeight: 800 }}>ОБЩИНА</label>
